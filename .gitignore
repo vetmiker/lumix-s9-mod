@@ -38,3 +38,4 @@ archive/error_attempts/
 
 # 本地无头浏览器测试档案
 .edge-cdp/
+.idea/

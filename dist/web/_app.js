@@ -175,6 +175,7 @@ var log = (function(){
   }
   return {
     bind: function(e){ box = e; },
+    add:  add,
     info: function(s){ add("i", s); },
     ok:   function(s){ add("s", s); },
     err:  function(s){ add("e", s); },
@@ -393,25 +394,24 @@ async function serialPick(){
   var so = serialObj();
   if (!so) throw new Error("没有可用的串口对象（原生桥未装好）");
   var ports = await so.getPorts();
-  /* 有多个已授权口时，挑 04DA:FFFE 那个相机串口，而不是盲取第一个
-     （电脑上常年挂着别的 USB 串口设备时，取第一个会连错）。 */
-  if (ports.length > 1){
-    var camera = null, k, info;
-    for (k = 0; k < ports.length; k++){
-      info = ports[k].getInfo ? ports[k].getInfo() : null;
-      if (info && (info.usbVendorId === USB_VID || info.usbProductId === USB_PID_CDC)){ camera = ports[k]; break; }
-    }
-    if (camera) ports = [camera];
-    else log.warn("已授权的串口里没看到 04DA:FFFE，取第一个");
+  /* 只自动复用 04DA（Panasonic）相机串口，避免之前误选了蓝牙/系统串口后一直静默连错 */
+  var camPort = null;
+  for (var k = 0; k < ports.length; k++){
+    var pinfo = ports[k].getInfo ? ports[k].getInfo() : null;
+    if (pinfo && (pinfo.usbVendorId === USB_VID || pinfo.usbProductId === USB_PID_CDC)){ camPort = ports[k]; break; }
   }
-  if (!ports.length){
+  if (!camPort){
     var so2 = serialObj();
     if (!so2 || typeof so2.requestPort !== "function")
       throw new Error("没有可选的串口。相机是否已插上、是否在服务模式 / 串口模式、OTG 是否打开？");
-    port = await so2.requestPort();
+    port = await so2.requestPort({ filters: [{ usbVendorId: USB_VID }] });
   } else {
-    port = ports[0];
+    port = camPort;
   }
+  try {
+    var ci = port.getInfo ? port.getInfo() : null;
+    if (ci && ci.usbVendorId) log.info("选中串口 VID:PID=" + ci.usbVendorId.toString(16).toUpperCase() + ":" + (ci.usbProductId || 0).toString(16).toUpperCase());
+  } catch (e){}
   if (port && port.__androidNative){
     /* 原生端口：open 由 Java 侧做 CDC 初始化（SET_LINE_CODING 115200 8N1 +
        SET_CONTROL_LINE_STATE DTR/RTS），页面只管发起。
@@ -875,10 +875,28 @@ async function usbOpen(){
   if (dev.configuration === null) await dev.selectConfiguration(1);
   var found = hasVendorIf(dev);
   if (!found) throw new Error("设备 04DA:2370 上没有 FF/A0/B0 厂商接口——确认相机在服务模式，而不是已被别的程序（LUMIX Tether 等）占用");
-  try { await dev.claimInterface(found.num); } catch (e){ /* 已占有时忽略 */ }
-  try { await dev.selectAlternateInterface(found.num, found.alt); } catch (e){}
+  try {
+    await dev.claimInterface(found.num);
+  } catch (e){
+    log.warn("claimInterface(" + found.num + ") 失败：" + (e && e.message || e));
+  }
+  if (found.alt !== 0){
+    try {
+      await dev.selectAlternateInterface(found.num, found.alt);
+    } catch (e){
+      log.warn("selectAlternateInterface(" + found.num + "," + found.alt + ") 失败：" + (e && e.message || e));
+    }
+  }
   usbDev = dev;
-  log.ok("WebUSB 已连接 04DA:2370（接口 " + found.num + "）");
+  var epsInfo = [];
+  try {
+    var altObj = dev.configuration.interfaces[found.num].alternates[found.alt];
+    for (var ei = 0; ei < altObj.endpoints.length; ei++){
+      var ep = altObj.endpoints[ei];
+      epsInfo.push("ep" + ep.endpointNumber + ":" + ep.direction + "/" + ep.type + "(" + ep.packetSize + ")");
+    }
+  } catch (e){}
+  log.ok("WebUSB 已连接 04DA:2370（cfg=" + (dev.configuration ? dev.configuration.configurationValue : "?") + " 接口 " + found.num + " alt=" + found.alt + " " + epsInfo.join(", ") + "）");
   return dev;
 }
 
@@ -896,27 +914,46 @@ function usbEp(dev, dir){
   return null;
 }
 
+function withTimeout(promise, ms, label){
+  return new Promise(function(resolve, reject){
+    var settled = false;
+    var t = setTimeout(function(){
+      if (!settled){ settled = true; reject(new Error(label + " 超时（" + ms + "ms）")); }
+    }, ms);
+    promise.then(function(v){
+      if (!settled){ settled = true; clearTimeout(t); resolve(v); }
+    }, function(e){
+      if (!settled){ settled = true; clearTimeout(t); reject(e); }
+    });
+  });
+}
+
 async function ctrl(dev, wIndex){
-  var res = await dev.controlTransferOut({ requestType: "vendor", recipient: "device",
-    request: 0, value: 0, index: wIndex }, new Uint8Array(0));
+  var res = await withTimeout(dev.controlTransferOut({ requestType: "vendor", recipient: "device",
+    request: 0, value: 0, index: wIndex }, new Uint8Array(0)), 5000, "USB ctrl(" + wIndex + ")");
   return res.status;
 }
 async function bulkOut(dev, data){
   var epOut = usbEp(dev, "out");
-  var res = await dev.transferOut(epOut, data);
+  if (epOut === null) throw new Error("未找到 USB Bulk OUT 端点");
+  var res = await withTimeout(dev.transferOut(epOut, data), 5000, "USB bulkOut(ep=" + epOut + ")");
   return res.status;
 }
 async function bulkIn(dev, len){
   var epIn = usbEp(dev, "in");
-  var res = await dev.transferIn(epIn, len);
+  if (epIn === null) throw new Error("未找到 USB Bulk IN 端点");
+  var res = await withTimeout(dev.transferIn(epIn, len), 5000, "USB bulkIn(ep=" + epIn + ")");
   return new Uint8Array(res.data.buffer, res.data.byteOffset, res.data.byteLength);
 }
 
 async function usbExchange(dev, pkt, expectedCmd){
-  await ctrl(dev, 0);
-  await bulkOut(dev, pkt);
+  var c0 = await ctrl(dev, 0);
+  if (c0 !== "ok") log.warn("ctrl(0) status=" + c0);
+  var bo = await bulkOut(dev, pkt);
+  if (bo !== "ok") log.warn("bulkOut status=" + bo);
   await sleep(100);
-  await ctrl(dev, 1);
+  var c1 = await ctrl(dev, 1);
+  if (c1 !== "ok") log.warn("ctrl(1) status=" + c1);
   var resp = await bulkIn(dev, 0x400);
   if (resp.length === 1 && resp[0] === 0x08){
     await ctrl(dev, 1);
@@ -1126,19 +1163,26 @@ async function verifyBySerial(map, onStep){
 
 async function usbProbe(){
   var dev = await usbOpen();
+  log.info("只读校验 [1/6] 发送 0x02 读取机型…");
   var p02 = await usbExchange(dev, pktShort(0x02), 0x03);
   /* 应答为 16 字节头：0x08 0x00 0xFF [cmd] payload... csum 0x00；
      cmd 回显在第 3 字节（usbExchange 用 resp[3] 校验），机型串从第 4 字节起 7 字节。
      旧 slice(0,7) 把 "08 00 FF 03" 头当机型，真机永远判不等 —— 这是"机型识别不是 DSCD641"的根因。 */
   var model = String.fromCharCode.apply(null, Array.prototype.slice.call(p02, 4, 11)).replace(/\u0000+$/,"");
   try { window.__camModel = model; sessionStorage.setItem("camModel", model); } catch (e){}
+  log.info("只读校验 [2/6] 机型=" + (model || "(空)") + "，发送 0x73 握手…");
   await usbExchange(dev, pktShort(0x73), 0x74);
+  log.info("只读校验 [3/6] 读取固件信息块 (CBW 0xA3)…");
   await usbReadCbw(dev, pktFwBlock());
+  log.info("只读校验 [4/6] 读取 RAM 配置块 (bank 0x10 live)…");
   var live = u16le(await usbReadCbw(dev, pktConfig(0x10, true)), 0x680);
+  log.info("只读校验 [5/6] 读取 EEPROM 存档 (bank 0x10)…");
   var saved10 = u16le(await usbReadCbw(dev, pktConfig(0x10, false)), 0x680);
+  log.info("只读校验 [6/6] 读取 EEPROM 存档 (bank 0x11)…");
   var saved11 = u16le(await usbReadCbw(dev, pktConfig(0x11, false)), 0x680);
   var speed = "unknown";
   try { speed = dev.speed || "unknown"; } catch (e){}
+  log.ok("只读校验完成：model=" + model + " · RAM 9340=0x" + live.toString(16) + " · EEPROM(10/11)=0x" + saved10.toString(16) + "/0x" + saved11.toString(16));
   return { dev: dev, model: model, modelRaw: Array.prototype.slice.call(p02, 0, 16), live: live, saved10: saved10, saved11: saved11, speed: speed };
 }
 
@@ -1148,11 +1192,11 @@ async function usbSetSelector(value){
   if (st.saved10 !== 0 || st.saved11 !== 0) throw new Error("EEPROM 存档不是原厂值，拒绝写入");
   if (value === 1 && st.live === 1) return { st: st, already: true };
   if (value === 1 && st.live !== 0) throw new Error("RAM 9340 当前为 " + st.live + "，非 0 非 1，拒绝写入");
-  var ack = await usbExchange(st.dev, pktSelector(value), 0x34);
-  /* 期望 16 字节全零短包（含校验位），与 mlservice.py 的校验一致 */
+  var ack = await usbExchange(st.dev, pktSelector(value), 0x01);
+  /* 期望 payload（第 4..13 字节，共 10 字节）全零，与 mlservice.py 的 ack != b"\x00" * 10 一致 */
   var zeros = true, i;
-  for (i = 0; i < ack.length; i++) if (ack[i] !== 0x00) { zeros = false; break; }
-  if (!zeros) log.warn("ACK 不是全零短包（长度 " + ack.length + "）：" + Array.prototype.join.call(ack, ","));
+  for (i = 4; i < 14; i++) if (ack[i] !== 0x00) { zeros = false; break; }
+  if (!zeros) log.warn("ACK payload 不是全零：" + Array.prototype.join.call(ack.slice(4, 14), ","));
   var after = u16le(await usbReadCbw(st.dev, pktConfig(0x10, true)), 0x680);
   if (after !== value) throw new Error("写后回读不符：期望 " + value + "，得到 " + after);
   var s10 = u16le(await usbReadCbw(st.dev, pktConfig(0x10, false)), 0x680);
@@ -1243,11 +1287,11 @@ function buildPlan(m){
     if (size === 8){
       while (val.length < 16) val = "0" + val;
       if (val.length !== 16) throw new Error("bad qword width " + m.id);
-      line = "eq " + hex8(o[0]) + " " + val;
+      line = "eq " + hex9(va) + " " + val;
     } else if (size === 4){
       while (val.length < 8) val = "0" + val;
       if (val.length !== 8) throw new Error("bad dword width " + m.id);
-      line = "ed " + hex8(o[0]) + " " + val;
+      line = "ed " + hex9(va) + " " + val;
     } else throw new Error("unsupported width " + size);
     lines.push(line);
   }
@@ -1320,11 +1364,11 @@ function bindUI(){
   document.getElementById("btnUsbProbe").onclick = async function(){
     try { var st = await usbProbe(); document.getElementById("btnUsbEnable").disabled = false; document.getElementById("btnUsbDisable").disabled = false;
       say("usbMsg", "ok", "model=" + esc(st.model) + " · RAM 9340=0x" + st.live.toString(16)); refreshModel(); }
-    catch(e){ say("usbMsg", "err", esc(e.message || e)); }
+    catch(e){ var msg = String(e && e.message || e); log.err("只读校验失败：" + msg); say("usbMsg", "err", esc(msg)); }
   };
   async function sel(v){
-    try { var r = await usbSetSelector(v); say("usbMsg", "ok", "RAM 9340=0x" + (r.already ? 1 : r.live).toString(16) + " · EEPROM save unchanged"); refreshModel(); }
-    catch(e){ say("usbMsg", "err", esc(e.message || e)); }
+    try { var r = await usbSetSelector(v); log.ok("写入完成：RAM 9340=0x" + (r.already ? 1 : r.live).toString(16)); say("usbMsg", "ok", "RAM 9340=0x" + (r.already ? 1 : r.live).toString(16) + " · EEPROM save unchanged"); refreshModel(); }
+    catch(e){ var msg = String(e && e.message || e); log.err("写入 RAM 9340=" + v + " 失败：" + msg); say("usbMsg", "err", esc(msg)); }
   }
   document.getElementById("btnUsbEnable").onclick = function(){ sel(1); };
   document.getElementById("btnUsbDisable").onclick = function(){ sel(0); };
