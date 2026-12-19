@@ -56,20 +56,6 @@ def branch(src, dst):
     return 0x14000000 | ((delta // 4) & 0x3FFFFFF)
 
 
-def og_sorted_quality(table, profiles):
-    """Permute only the full-frame ProRes rows. Recording IDs stay with their profiles."""
-    order = sorted(profiles, key=lambda p: (p[8] * p[9], p[10]), reverse=True)
-    ids = [p[1] for p in order]
-    offsets = [i for i in range(0, len(table) - 11, 12) if struct.unpack_from("<I", table, i)[0] in ids]
-    rows = [struct.unpack_from("<III", table, i) for i in offsets]
-    if len(set(ids)) != 3 or sorted(rows) != sorted((q, 9, 0) for q in ids):
-        raise RuntimeError("unexpected full-frame quality records")
-    result = bytearray(table)
-    for offset, q in zip(offsets, ids):
-        struct.pack_into("<I", result, offset, q)
-    return bytes(result)
-
-
 def assemble(source):
     """Require a closed .text section with no unresolved external references."""
     with tempfile.TemporaryDirectory() as td:
@@ -499,7 +485,7 @@ records:
                 pool.extend((value + "\0").encode("utf-16le"))
         rows.extend(struct.pack("<5H", qid, *(offsets[v] for v in strings)))
     src += ".byte " + ",".join(map(str, rows + bytes(2) + pool)) + "\n.balign 16,0\n"
-    src += "icons: .quad " + ",".join(map(str, headers.values())) + "\n.balign 16,0\n"
+    src += "icons: .quad " + ",".join(str(headers[qid]) for qid in labels) + "\n.balign 16,0\n"
     sites = {
         OG_LABEL_LIST: branch(OG_LABEL_LIST, OG_BRIDGE + 4) | 0x80000000,
         OG_LABEL_DETAIL: branch(OG_LABEL_DETAIL, OG_BRIDGE + 8),
@@ -507,15 +493,17 @@ records:
     return assemble(src), {a: struct.pack("<I", v) for a, v in sites.items()}, labels
 
 
-def og_heap_quality():
-    """Use the stock prefix of alli_add. Leave its 43 extra All-Intra rows out."""
-    raw = bytes.fromhex(specification("alli_add")["blobs"][0]["data_hex"])
-    rows = list(struct.iter_unpack("<III", raw[: 142 * 12])) + [(0xFFFF, 0, 0)]
-    hidden = {(q, 9, 0) for q in (0x1D7, 0x1DD, 0x1E2, 0x1E0, 0x1E5)}
-    if any(rows.count(row) != 1 for row in hidden):
-        raise ValueError("unexpected ProRes donors")
-    filtered = b"".join(struct.pack("<III", *row) for row in rows if row not in hidden)
-    return og_sorted_quality(filtered, OG_PROFILES)
+def og_heap_quality(raw):
+    """Keep stock order outside the three full-frame slots. Omit the 43 All-Intra additions."""
+    row = struct.Struct("<III")
+    rows = list(row.iter_unpack(raw[: 142 * row.size]))
+    for qid in (0x1D7, 0x1DD, 0x1E2, 0x1E0, 0x1E5):
+        rows.remove((qid, 9, 0))
+    # OG_PROFILES is in descending resolution order.
+    slots = sorted(rows.index((p[1], 9, 0)) for p in OG_PROFILES)
+    for slot, profile in zip(slots, OG_PROFILES):
+        rows[slot] = (profile[1], 9, 0)
+    return b"".join(row.pack(*entry) for entry in rows) + row.pack(0xFFFF, 0, 0)
 
 
 def specification(name):
@@ -585,10 +573,14 @@ STOCK_HOOKS = {
 }
 
 
-def og_heap_layout(heap):
-    """Link from the original 0210 tables, without diagnostic hooks."""
+def check_allocation(heap):
     if heap % 16 or not OG_HEAP_MIN <= heap <= OG_HEAP_END - OG_HEAP_BYTES:
         raise ValueError("heap outside rehearsal window or misaligned")
+
+
+def og_heap_layout(heap):
+    """Link from the original 0210 tables, without diagnostic hooks."""
+    check_allocation(heap)
     record, entries = recording(heap + OG_REC)
     headers, art, _ = badges(heap + OG_ART)
     ui, sites, _ = display(heap + OG_UI, headers)
@@ -602,8 +594,6 @@ def og_heap_layout(heap):
     place(OG_REC, OG_UI, record)
     place(OG_UI, OG_ART, ui)
     place(OG_ART, OG_FMT, art)
-    quality = og_heap_quality()
-    place(OG_LIST, OG_PLAN, quality)
 
     def words(value):
         return struct.pack("<I", value)
@@ -622,17 +612,18 @@ def og_heap_layout(heap):
             raise ValueError("menu blob changed")
         if dest == OG_FMT:
             place(OG_FMT, OG_LIST, data)
+        else:
+            place(OG_LIST, OG_PLAN, og_heap_quality(data))
         for q in spec["qwords"]:
             va, old, new = (int(q[k], 0) for k in ("va", "stock", "patch"))
             if new == int(blob["va"], 0):
                 pointers.append((va, qword(old), qword(heap + dest), name))
-            else:
-                for site in (0x11C99E7D0, 0x11C99E7F8):
-                    if site == va:
-                        if new & 0xFFFFFFFF != 0x7100201F:
-                            raise ValueError("size gate mismatch")
-                        new = (new & ~0xFFFFFFFF) | 0x7100281F
-                gates.append((va, qword(old), qword(new), q["name"]))
+                continue
+            if va in (0x11C99E7D0, 0x11C99E7F8):
+                if new & 0xFFFFFFFF != 0x7100201F:
+                    raise ValueError("size gate mismatch")
+                new = (new & ~0xFFFFFFFF) | 0x7100281F
+            gates.append((va, qword(old), qword(new), q["name"]))
     if (len(pointers), len(gates)) != (12, 5):
         raise ValueError("unexpected unlock specification")
     gates.append((RING128_ADDRESS, words(RING128_STOCK), words(RING128_PATCH), "128 MiB ring"))
@@ -684,16 +675,20 @@ def og_heap_layout(heap):
     )
     if len(image) > OG_HEAP_BYTES:
         raise ValueError("heap budget exceeded")
-    return bytes(image), plan
+    return bytes(image), tuple(plan)
 
 
 def og_heap_relocate(template, fixups, base):
     """Reference for the native relocation loop. Never truncate a branch displacement."""
-    if base % 16 or not OG_HEAP_MIN <= base <= OG_HEAP_END - OG_HEAP_BYTES:
-        raise ValueError("invalid allocation")
+    check_allocation(base)
     image = bytearray(template)
     delta = base - OG_LINK
+    end = 0
     for off, kind in fixups:
+        size = 8 if kind == 0 else 4
+        if off < end or off % size or off + size > len(image):
+            raise ValueError("invalid or overlapping relocation")
+        end = off + size
         if kind == 0:
             (ptr,) = struct.unpack_from("<Q", image, off)
             if not OG_LINK <= ptr < OG_LINK + len(template):
@@ -740,13 +735,18 @@ class OpenGateHeap:
         self.base = base
         self.image, self.plan = og_heap_layout(base)
 
-    def _guard(self, target):
+    def _check_access(self, target):
         if target.identity() != ("DC-S9", "0210"):
             raise RuntimeError("wrong model or firmware")
         if not target.quiescent():
             raise RuntimeError("recording or UI active")
         if not target.owns_executable(self.base, OG_HEAP_BYTES):
             raise RuntimeError("unverified executable allocation")
+        if not target.owns_executable(OG_BRIDGE, 4 * (3 + len(OG_RETURNS))):
+            raise RuntimeError("unreserved branch island")
+
+    def _guard(self, target):
+        self._check_access(target)
         if target.read(self.base, len(self.image)) != self.image:
             raise RuntimeError("staged image changed")
 
@@ -759,10 +759,13 @@ class OpenGateHeap:
             return "active"
         raise RuntimeError("mixed or unknown firmware state")
 
-    @staticmethod
-    def _replace(target, va, old, new):
+    def _replace(self, target, va, old, new, attempted=None):
         if target.read(va, len(old)) != old:
             raise RuntimeError(f"changed preimage at {va:#x}")
+        self._check_access(target)
+        # Only claim a site after checking its preimage. A write may land even if its ACK is lost.
+        if attempted is not None:
+            attempted.append((va, old, new))
         target.write(va, new)
         target.sync(va, len(new))
         if target.read(va, len(new)) != new:
@@ -783,13 +786,10 @@ class OpenGateHeap:
         attempted = []
         try:
             for va, old, new in changes:
-                if not target.quiescent():
-                    raise RuntimeError("camera no longer idle")
-                attempted.append((va, old, new))
-                self._replace(target, va, old, new)
+                self._replace(target, va, old, new, attempted)
             if self._state(target) != desired:
                 raise RuntimeError("incomplete publication")
-        except Exception:
+        except (Exception, KeyboardInterrupt):
             self._guard(target)
             for va, old, new in reversed(attempted):
                 current = target.read(va, len(old))

@@ -27,8 +27,8 @@ The builder checks the repository's two menu specifications and links a 9,136-by
 
 - The builder starts from stock 0210. It reuses the ProRes format table and the original quality list in `alli_add`. It excludes the extra All-Intra rows, four unlabeled APS-C donors and one unused full-frame donor. Existing named rows keep their order. Do not stack this with a menu unlock.
 - A host must exclusively control menu and recording consumers, own a 16-byte-aligned 9 KiB executable allocation, stage the image for its actual address and synchronize caches. The observed address window alone proves no ownership. No host adapter, boot changes or activator entry ship here.
-- A 48-byte branch island at `0x11E5AC000` bridges the ARM64 branch range. The host must also reserve this area. The expected 48 FF bytes are only a content check.
-- `OpenGateHeap.apply` checks identity, idle state, ownership, the staged image and 39 firmware records. It changes 38 records, publishing 12 menu pointers last. Restore detaches those pointers first. Keep the allocation live until restore and consumer shutdown are verified. An unknown partial write or lost connection requires stopping and retaining the allocation.
+- A 48-byte branch island at `0x11E5AC000` bridges the ARM64 branch range. The host must confirm both reservations through `owns_executable(address, size)` before each write, including rollback. The expected 48 FF bytes alone cannot establish ownership.
+- `OpenGateHeap.apply` checks identity, idle state, ownership, the staged image and 39 firmware records. It changes 38 records, publishing 12 menu pointers last. Restore detaches those pointers first. Keep the allocation live until restore and consumer shutdown are verified. On a partial write, lost reservation or connection failure, stop and retain the allocation. Rollback can be incomplete.
 - The size and rate gates and the 254 to 128 MiB recording ring change affect shared firmware paths. Isolate the ring change and test stock recording before enabling this in an activator.
 
 ## Remaining camera checks

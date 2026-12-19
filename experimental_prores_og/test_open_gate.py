@@ -2,8 +2,8 @@
 
 import hashlib
 import struct
+from unittest import TestCase
 
-import open_gate as s
 from unicorn import UC_ARCH_ARM64, UC_MODE_ARM, Uc
 from unicorn.arm64_const import (
     UC_ARM64_REG_LR,
@@ -13,19 +13,24 @@ from unicorn.arm64_const import (
     UC_ARM64_REG_X1,
 )
 
+import open_gate as s
+
+if not __debug__:
+    raise SystemExit("Run these checks without Python optimization")
+
+raises = TestCase().assertRaises
 BASE = 0x1166712D0
 template, fixups = s.og_heap_module()
 _, stock = s.og_heap_layout(s.OG_LINK)
 for base in (s.OG_HEAP_MIN, BASE, s.OG_LINK, s.OG_HEAP_END - s.OG_HEAP_BYTES):
     assert s.og_heap_relocate(template, fixups, base) == s.og_heap_layout(base)[0]
 for base in (s.OG_HEAP_MIN - 16, BASE + 1, s.OG_HEAP_END - s.OG_HEAP_BYTES + 16):
-    try:
+    with raises(ValueError):
         s.og_heap_relocate(template, fixups, base)
-    except ValueError:
-        pass
-    else:
-        raise AssertionError(base)
-quality = s.og_heap_quality()
+for bad in [[(-4, 1)], [(len(template), 0)], [(1, 0)], [fixups[0]] * 2]:
+    with raises(ValueError):
+        s.og_heap_relocate(template, bad, BASE)
+quality = template[s.OG_LIST : s.OG_LIST + 138 * 12]
 # Digest of the filtered and reordered FW 0210 list, including its terminator.
 assert (
     hashlib.sha256(quality).hexdigest()
@@ -47,6 +52,7 @@ class Rehearsal:
         self.fail_at = None
         self.ready = True
         self.owner = True
+        self.bridge = True
         self.model = ("DC-S9", "0210")
 
     def read(self, va, n):
@@ -71,6 +77,8 @@ class Rehearsal:
         return self.ready
 
     def owns_executable(self, base, size):
+        if base == s.OG_BRIDGE:
+            return self.bridge and size == 48
         return self.owner and base == BASE and size == s.OG_HEAP_BYTES
 
 
@@ -89,18 +97,16 @@ for attr, value in [
     ("model", ("DC-S9", "0200")),
     ("model", ("DC-S5", "0210")),
     ("owner", False),
+    ("bridge", False),
+    ("mem", {**initial, s.OG_BRIDGE: bytes(48)}),
     ("ready", False),
     ("mem", {**initial, BASE: bytes(len(template))}),
     ("mem", {**initial, sites[0]: published[sites[0]]}),
 ]:
     target = Rehearsal()
     setattr(target, attr, value)
-    try:
+    with raises(RuntimeError):
         tx.apply(target)
-    except RuntimeError:
-        pass
-    else:
-        raise AssertionError(attr)
     assert not target.events
 for restore in (False, True):
     before = published if restore else initial
@@ -108,14 +114,40 @@ for restore in (False, True):
         target = Rehearsal()
         target.mem = before.copy()
         target.fail_at = n
-        try:
+        with raises(OSError):
             tx.apply(target, restore=restore)
-        except OSError:
-            pass
-        else:
-            raise AssertionError(n)
         assert target.mem == before
-print("PASS: publication, restore, idempotence, six preflight refusals and 76 rollback cases")
+print("PASS: publication, restore, idempotence, eight preflight refusals and 76 rollback cases")
+
+
+class Conflict(Rehearsal):
+    def write(self, va, data):
+        super().write(va, data)
+        if len(self.events) == 1:
+            # Another writer changes the next site between preflight and its immediate check.
+            self.mem[sites[1]] = published[sites[1]]
+
+
+target = Conflict()
+with raises(RuntimeError):
+    tx.apply(target)
+assert target.events == [sites[0], sites[0]]
+assert target.mem == {**initial, sites[1]: published[sites[1]]}
+
+
+class LostReservation(Rehearsal):
+    def write(self, va, data):
+        super().write(va, data)
+        if len(self.events) == 4:
+            self.bridge = False
+
+
+target = LostReservation()
+target.fail_at = 3
+with raises(RuntimeError):
+    tx.apply(target)
+assert target.events == sites[:3] + [sites[2]]
+print("PASS: no rollback of foreign edits and no further writes after losing ownership")
 
 
 def test_hooks():
