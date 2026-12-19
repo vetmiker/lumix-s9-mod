@@ -6,7 +6,7 @@
 
 > **English** — LUMIX DC-S9 (FW 0210) verified-module archive and bilingual activator. Open the GitHub Pages link above in Chrome or Edge, click **ENGLISH** in the header to switch the whole page to English (中文 to switch back). Everything is RAM-only and reverts by pulling the battery for 5–10 seconds. Modules are grouped into **Feature activation** (ProRes menu, 0% NR/sharpness, still-image tuning, Bluetooth flash trigger) and **Video formats** (3K Open Gate, CinemaScope, HFR, H.264 4:2:2 and helper layers).
 
-**实验模块 / Experimental** · [全画幅 ProRes 422 开门模式 / Full-frame ProRes 422 open gate](experimental_prores_og/README.md) · 仅离线测试，未接入激活器 / Offline builder only.
+**实验模块 / Experimental** · [全画幅 ProRes 422 开门模式 / Full-frame ProRes 422 open gate](experimental_prores_og/README.md) · 离线构建工具，未接入激活器 / Offline builder only.
 
 ## 当前状态（v1.8.0 · 网页载荷 schema 11）
 

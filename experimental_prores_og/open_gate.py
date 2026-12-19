@@ -10,7 +10,6 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
 FIXED_BASE = 0x11E5AC000
-OG_BRIDGE = FIXED_BASE  # Mutually exclusive dynamic experiment
 SIXK_SITE = 0x11F0457A4
 ISP_ACTIVE_SITE = 0x11CA94F44
 OG_LABEL_LIST = 0x11E7D7FA4
@@ -25,29 +24,8 @@ OG_PROFILES = (
     (2, 0x1D4, 0x10FA59648, 0x3B5, 0x11E00D61C, 22, 0x3005, 0x11D5667A0, 4096, 2736, 482, 482000),
     (3, 0x1D8, 0x10FA59678, 0x464, 0x11E010394, 30, 0x3085, 0x11D567E20, 3840, 2560, 423, 423000),
 )
-OG_HEAP_BYTES = 0x2400
-OG_HEAP_MIN, OG_HEAP_END = 0x116670910, 0x116674900
-OG_LINK = 0x116670AC0
-OG_REC, OG_UI, OG_ART, OG_FMT, OG_LIST = 0x20, 0x670, 0x9A0, 0x1420, 0x1470
-OG_PLAN = 0x1AF0
-# The observed pool is more than 128 MiB from P09 and the UI. A branch
-# island keeps both call and return paths register-transparent.
-
-OG_RETURNS = (
-    0x11F045364,
-    SIXK_SITE + 4,
-    0x11F0455D0,
-    0x11E7D3DD0,
-    0x11E803A40,
-    0x11E79FA20,
-    0x11E7B99D0,
-    0x11E805B50,
-    OG_LABEL_DETAIL + 4,
-)
-
-
-def og_relay(destination):
-    return OG_BRIDGE + 12 + 4 * OG_RETURNS.index(destination)
+# Section offsets from FIXED_BASE.
+OG_UI, OG_ART, OG_FMT, OG_LIST, IMAGE_SIZE = 0x650, 0x980, 0x1400, 0x1450, 0x1AD0
 
 
 def branch(src, dst):
@@ -75,8 +53,7 @@ def assemble(source):
         return (d / "module.bin").read_bytes()
 
 
-def recording(base, *, direct=False):
-    relay = (lambda address: address) if direct else og_relay
+def recording(base):
     profiles = OG_PROFILES
     save = ["stp x9,x10,[sp,#-48]!", "stp x11,x12,[sp,#16]", "str x30,[sp,#32]", "mrs x12,nzcv"]
     restore = ["msr nzcv,x12", "ldr x30,[sp,#32]", "ldp x11,x12,[sp,#16]", "ldp x9,x10,[sp],#48"]
@@ -95,7 +72,7 @@ def recording(base, *, direct=False):
         0x11C7842C8: base + 0xA0,
         0x11CA8E04C: base + 0xF0,
         ISP_ACTIVE_SITE: base + 0x160,
-        SIXK_SITE: base + 0x3E0 if direct else OG_BRIDGE,
+        SIXK_SITE: base + 0x3E0,
     }
     for offset, name, site, stock_size, choices in [
         (0x50, "enc22", 0x11C784368, (5728, 3024), [(2, *profiles[1][8:10])]),
@@ -217,11 +194,11 @@ def recording(base, *, direct=False):
     lines += (
         ["og_class_done:"]
         + restore
-        + [f"b og_base + {relay(0x11F045364) - base}", "og_class_stock:"]
+        + [f"b og_base + {0x11F045364 - base}", "og_class_stock:"]
         + restore
-        + [f"b og_base + {relay(SIXK_SITE + 4) - base}", "og_class_new:"]
+        + [f"b og_base + {SIXK_SITE + 4 - base}", "og_class_new:"]
         + restore
-        + [f"b og_base + {relay(0x11F0455D0) - base}", ".ltorg"]
+        + [f"b og_base + {0x11F0455D0 - base}", ".ltorg"]
     )
     # Read the same active-format/QID fields as the captured 11C96D630 getter.
     # Both entries preserve x10/x11. Callers preserve LR, NZCV and x9.
@@ -356,9 +333,8 @@ def badges(arena):
     return headers, bytes(data), names
 
 
-def display(base, headers, *, direct=False):
+def display(base, headers):
     """Keep named qualities on the firmware path. Fill only our three missing labels."""
-    relay = (lambda address: address) if direct else og_relay
     labels = {
         p[1]: (f"{p[8]} OG", f"{p[8]}x{p[9]} (OG),23.98p", "Apple ProRes 422", f"{p[10]} Mbps nominal")
         for p in OG_PROFILES
@@ -384,7 +360,7 @@ base:
     add x9,x9,#10
     b 1b
 stock:
-    b base + {relay(0x11E7D3DD0) - base}
+    b base + {0x11E7D3DD0 - base}
 list:
     adr x8,records
     sub x5,x9,x8
@@ -421,9 +397,9 @@ list:
 4:  add x4,x4,#24
 2:  ldr x4,[x4]
     str x30,[sp,#-16]!
-    bl base + {relay(0x11E803A40) - base}
+    bl base + {0x11E803A40 - base}
     ldr x30,[sp],#16
-    b base + {relay(0x11E79FA20) - base}
+    b base + {0x11E79FA20 - base}
 .balign 8
 palette: .quad 0x11e9dd9f0
 
@@ -454,7 +430,7 @@ draw:
     add x20,x9,#10
     mov w0,#0x24c5
     mov w1,#5
-    bl base + {relay(0x11E7B99D0) - base}
+    bl base + {0x11E7B99D0 - base}
     and w21,w0,#0xffff
 6:  mov w0,w23
     mov w1,w24
@@ -465,7 +441,7 @@ draw:
     adr x22,records
     add x5,x22,x5
     mov w6,#0
-    bl base + {relay(0x11E805B50) - base}
+    bl base + {0x11E805B50 - base}
     add w24,w24,w21
     cmp x19,x20
     b.ne 6b
@@ -474,7 +450,7 @@ draw:
     ldp x19,x20,[sp],#48
 resume:
     ldr w1,[sp,#0xa8]
-    b base + {relay(OG_LABEL_DETAIL + 4) - base}
+    b base + {OG_LABEL_DETAIL + 4 - base}
 .balign 8
 records:
 """
@@ -490,13 +466,13 @@ records:
     src += ".byte " + ",".join(map(str, rows + bytes(2) + pool)) + "\n.balign 16,0\n"
     src += "icons: .quad " + ",".join(str(headers[qid]) for qid in labels) + "\n.balign 16,0\n"
     sites = {
-        OG_LABEL_LIST: branch(OG_LABEL_LIST, base if direct else OG_BRIDGE + 4) | 0x80000000,
-        OG_LABEL_DETAIL: branch(OG_LABEL_DETAIL, base + 0x100 if direct else OG_BRIDGE + 8),
+        OG_LABEL_LIST: branch(OG_LABEL_LIST, base) | 0x80000000,
+        OG_LABEL_DETAIL: branch(OG_LABEL_DETAIL, base + 0x100),
     }
     return assemble(src), {a: struct.pack("<I", v) for a, v in sites.items()}, labels
 
 
-def og_heap_quality(raw):
+def quality_list(raw):
     """Keep stock order outside the three full-frame slots. Omit the 43 All-Intra additions."""
     row = struct.Struct("<III")
     rows = list(row.iter_unpack(raw[: 142 * row.size]))
@@ -576,41 +552,19 @@ STOCK_HOOKS = {
 }
 
 
-def check_allocation(heap):
-    if heap % 16 or not OG_HEAP_MIN <= heap <= OG_HEAP_END - OG_HEAP_BYTES:
-        raise ValueError("heap outside rehearsal window or misaligned")
-
-
-# Deterministic offline fixture only. A live host supplies its reserved bytes.
-BRIDGE_FIXTURE = b"\xff" * 48
-
-
-def og_heap_layout(heap, bridge_before=BRIDGE_FIXTURE):
-    """Link from the original 0210 tables, without diagnostic hooks."""
-    check_allocation(heap)
-    if bridge_before is None:
-        raise ValueError("missing branch island snapshot")
-    return _link(heap, bridge_before)
-
-
 def fixed_layout():
-    """Link directly in the FW 0210 scratch window. No loader header or relocation table."""
-    return _link(FIXED_BASE - OG_REC, None)
-
-
-def _link(heap, bridge_before):
-    direct = bridge_before is None
-    record, entries = recording(heap + OG_REC, direct=direct)
-    headers, art, _ = badges(heap + OG_ART)
-    ui, sites, _ = display(heap + OG_UI, headers, direct=direct)
-    image = bytearray(OG_PLAN)
+    """Link the image and ordered firmware records for FW 0210."""
+    record, entries = recording(FIXED_BASE)
+    headers, art, _ = badges(FIXED_BASE + OG_ART)
+    ui, sites, _ = display(FIXED_BASE + OG_UI, headers)
+    image = bytearray(IMAGE_SIZE)
 
     def place(start, limit, data):
-        if not 0 <= start < start + len(data) <= limit <= OG_PLAN:
-            raise ValueError("dynamic section overflow")
+        if not 0 <= start < start + len(data) <= limit <= IMAGE_SIZE:
+            raise ValueError("fixed section overflow")
         image[start : start + len(data)] = data
 
-    place(OG_REC, OG_UI, record)
+    place(0, OG_UI, record)
     place(OG_UI, OG_ART, ui)
     place(OG_ART, OG_FMT, art)
 
@@ -632,11 +586,11 @@ def _link(heap, bridge_before):
         if dest == OG_FMT:
             place(OG_FMT, OG_LIST, data)
         else:
-            place(OG_LIST, OG_PLAN, og_heap_quality(data))
+            place(OG_LIST, IMAGE_SIZE, quality_list(data))
         for q in spec["qwords"]:
             va, old, new = (int(q[k], 0) for k in ("va", "stock", "patch"))
             if new == int(blob["va"], 0):
-                pointers.append((va, qword(old), qword(heap + dest), name))
+                pointers.append((va, qword(old), qword(FIXED_BASE + dest), name))
                 continue
             if va in (0x11C99E7D0, 0x11C99E7F8):
                 if new & 0xFFFFFFFF != 0x7100201F:
@@ -657,19 +611,8 @@ def _link(heap, bridge_before):
     ]
     for v, old in [(OG_LABEL_LIST, "8befff97"), (OG_LABEL_DETAIL, "e1ab40b9")]:
         hooks.append((v, bytes.fromhex(old), sites[v], "display"))
-    used = set()
-    additions = []
-    if not direct:
-        destinations = (heap + OG_REC + 0x3E0, heap + OG_UI, heap + OG_UI + 0x100, *OG_RETURNS)
-        bridge = b"".join(words(branch(OG_BRIDGE + 4 * i, v)) for i, v in enumerate(destinations))
-        if not isinstance(bridge_before, bytes) or len(bridge_before) != len(bridge):
-            raise ValueError("expected a 48-byte branch island snapshot")
-        if bridge_before == bridge:
-            raise ValueError("branch island already installed, retain the original snapshot")
-        additions.append((OG_BRIDGE, bridge_before, bridge, "bridge"))
-    else:
-        used.update(range(FIXED_BASE, heap + OG_PLAN, 4))
-    plan = checks + setup + gates + additions + hooks + pointers
+    used = set(range(FIXED_BASE, FIXED_BASE + IMAGE_SIZE, 4))
+    plan = checks + setup + gates + hooks + pointers
     for va, old, new, label in plan:
         if va % 4 or len(old) % 4 or len(old) != len(new) or not old:
             raise ValueError("invalid patch extent")
@@ -679,91 +622,33 @@ def _link(heap, bridge_before):
         used.update(slots)
         if va < 0x10F926000 or va + len(old) > 0x120000000:
             raise ValueError("outside RAM window")
-    if direct:
-        return bytes(image[OG_REC:]), tuple(plan)
-    # Descriptors reference old/new byte arrays by relative offset.
-    image.extend(bytes(16 * len(plan)))
-    for i, (va, old, new, label) in enumerate(plan):
-        image.extend(bytes(-len(image) % 8))
-        start = len(image)
-        image.extend(old + new)
-        struct.pack_into("<Q4H", image, OG_PLAN + i * 16, va, start, start + len(old), len(old), old == new)
-    struct.pack_into(
-        "<4s7I",
-        image,
-        0,
-        b"OG21",
-        0x210,
-        OG_HEAP_BYTES,
-        OG_PLAN,
-        len(plan),
-        len(record),
-        len(ui),
-        len(image),
-    )
-    if len(image) > OG_HEAP_BYTES:
-        raise ValueError("heap budget exceeded")
     return bytes(image), tuple(plan)
 
 
-def og_heap_relocate(template, fixups, base):
-    """Reference for the native relocation loop. Never truncate a branch displacement."""
-    check_allocation(base)
-    image = bytearray(template)
-    delta = base - OG_LINK
-    end = 0
-    for off, kind in fixups:
-        size = 8 if kind == 0 else 4
-        if off < end or off % size or off + size > len(image):
-            raise ValueError("invalid or overlapping relocation")
-        end = off + size
-        if kind == 0:
-            (ptr,) = struct.unpack_from("<Q", image, off)
-            if not OG_LINK <= ptr < OG_LINK + len(template):
-                raise ValueError("nonlocal pointer")
-            struct.pack_into("<Q", image, off, ptr + delta)
-        else:
-            (word,) = struct.unpack_from("<I", image, off)
-            if word & 0x7C000000 != 0x14000000 or kind not in (1, -1):
-                raise ValueError("unexpected branch relocation")
-            steps = ((word & 0x3FFFFFF) ^ 0x2000000) - 0x2000000
-            insn = branch(0, steps * 4 + kind * delta) | (word & 0x80000000)
-            struct.pack_into("<I", image, off, insn)
-    return bytes(image)
+class FixedGate:
+    """Publish menu pointers last and detach them first on restore."""
 
+    base = FIXED_BASE
 
-def og_heap_module(bridge_before=BRIDGE_FIXTURE):
-    """Build a RAM image and relocation records for an allocator supplied by the host."""
-    template, _ = og_heap_layout(OG_LINK, bridge_before)
-    shifted, _ = og_heap_layout(OG_LINK + 16, bridge_before)
-    fixups = []
-    for off in range(0, len(template), 4):
-        x, y = (struct.unpack_from("<I", b, off)[0] for b in (template, shifted))
-        if x == y:
-            continue
-        kind = {16: 0, 4: 1, -4: -1}.get(y - x)
-        if kind is None or (kind == 0 and off % 8):
-            raise ValueError("unknown relocation")
-        fixups.append((off, kind))
-    # Check both ends of the allowed interval, including opcode sign changes.
-    for base in (OG_HEAP_MIN, OG_HEAP_END - OG_HEAP_BYTES):
-        if og_heap_relocate(template, fixups, base) != og_heap_layout(base, bridge_before)[0]:
-            raise RuntimeError("relocation differs from direct link")
-    return template, fixups
-
-
-class _Transaction:
-    """Publish menu pointers last. Detach them before restoring code or tables."""
+    def __init__(self, before):
+        self.image, records = fixed_layout()
+        if not isinstance(before, bytes) or len(before) != len(self.image):
+            raise ValueError("invalid scratch snapshot")
+        if any(before) and any(
+            (word ^ 0xFFFFFFFF).bit_count() > 4 for (word,) in struct.iter_unpack("<I", before)
+        ):
+            raise ValueError("scratch contains unfamiliar data")
+        self.plan = ((self.base, before, self.image, "fixed image"), *records)
 
     @staticmethod
-    def _check_access(target, base):
+    def _check_access(target):
         if target.identity() != ("DC-S9", "0210"):
             raise RuntimeError("wrong model or firmware")
         if not target.quiescent():
             raise RuntimeError("recording or UI active")
 
     def _state(self, target):
-        self._guard(target)
+        self._check_access(target)
         values = [target.read(va, len(old)) for va, old, _, _ in self.plan]
         if values == [old for _, old, _, _ in self.plan]:
             return "stock"
@@ -774,7 +659,7 @@ class _Transaction:
     def _replace(self, target, va, old, new, attempted=None):
         if target.read(va, len(old)) != old:
             raise RuntimeError(f"changed preimage at {va:#x}")
-        self._check_access(target, self.base)
+        self._check_access(target)
         # Only claim a site after checking its preimage. A write may land even if its ACK is lost.
         if attempted is not None:
             attempted.append((va, old, new))
@@ -792,8 +677,6 @@ class _Transaction:
         changes = [(va, old, new) for va, old, new, _ in self.plan if old != new]
         if restore:
             changes = [(va, new, old) for va, old, new in reversed(changes)]
-        if self.staged:
-            target.sync(self.base, len(self.image))
         if self._state(target) != initial:
             raise RuntimeError("state changed during preflight")
         attempted = []
@@ -803,13 +686,13 @@ class _Transaction:
             if self._state(target) != desired:
                 raise RuntimeError("incomplete publication")
         except (Exception, KeyboardInterrupt):
-            self._guard(target)
+            self._check_access(target)
             for va, old, new in reversed(attempted):
                 current = target.read(va, len(old))
                 if current == old:
                     continue
                 if current != new:
-                    raise RuntimeError(f"unknown partial write at {va:#x}, retain allocation")
+                    raise RuntimeError(f"unknown partial write at {va:#x}, retain snapshot")
                 self._replace(target, va, new, old)
             if self._state(target) != initial:
                 raise RuntimeError("rollback verification failed")
@@ -817,85 +700,21 @@ class _Transaction:
         return desired
 
 
-class FixedGate(_Transaction):
-    """Retain the exact scratch snapshot for restore. No dynamic allocation."""
-
-    base = FIXED_BASE
-    staged = False
-
-    def __init__(self, before):
-        self.image, records = fixed_layout()
-        if not isinstance(before, bytes) or len(before) != len(self.image):
-            raise ValueError("invalid scratch snapshot")
-        if any(before) and any(
-            (word ^ 0xFFFFFFFF).bit_count() > 4 for (word,) in struct.iter_unpack("<I", before)
-        ):
-            raise ValueError("scratch contains unfamiliar data")
-        self.plan = ((self.base, before, self.image, "fixed image"), *records)
-
-    def _guard(self, target):
-        self._check_access(target, self.base)
-
-
-class OpenGateHeap(_Transaction):
-    """Publish a verified, resident image under the caller's exclusive camera lock.
-
-    The adapter owns allocation and cache lifetime. Its quiescent() must cover
-    both recording and menu consumers. Never free an image from this class.
-    """
-
-    staged = True
-
-    def __init__(self, base, *, bridge_before):
-        self.base = base
-        self.image, self.plan = og_heap_layout(base, bridge_before)
-
-    @classmethod
-    def prepare(cls, target, base):
-        """Capture the reserved island before staging. Retain this transaction through restore."""
-        check_allocation(base)
-        cls._check_access(target, base)
-        before = bytes(target.read(OG_BRIDGE, 48))
-        if before != target.read(OG_BRIDGE, 48):
-            raise RuntimeError("branch island changed during capture")
-        return cls(base, bridge_before=before)
-
-    @staticmethod
-    def _check_access(target, base):
-        _Transaction._check_access(target, base)
-        if not target.owns_executable(base, OG_HEAP_BYTES):
-            raise RuntimeError("unverified executable allocation")
-        if not target.owns_executable(OG_BRIDGE, 4 * (3 + len(OG_RETURNS))):
-            raise RuntimeError("unreserved branch island")
-
-    def _guard(self, target):
-        self._check_access(target, self.base)
-        if target.read(self.base, len(self.image)) != self.image:
-            raise RuntimeError("staged image changed")
-
-
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", type=Path, help="optional local output directory")
-    parser.add_argument("--dynamic", action="store_true", help="build the experimental heap template")
     args = parser.parse_args()
-    if args.dynamic:
-        template, fixups = og_heap_module()
-    else:
-        template, records = fixed_layout()
-        fixups = []
+    template, _ = fixed_layout()
     manifest = {
         "model": "DC-S9",
         "firmware": "0210",
-        "link": hex(OG_LINK if args.dynamic else FIXED_BASE),
-        "allocation": OG_HEAP_BYTES if args.dynamic else len(template),
+        "link": hex(FIXED_BASE),
+        "allocation": len(template),
         "image_bytes": len(template),
         "sha256": hashlib.sha256(template).hexdigest(),
-        "relocations": fixups,
     }
     if args.out:
         args.out.mkdir(parents=True, exist_ok=True)
-        stem = "og" if args.dynamic else "og-fixed"
-        (args.out / f"{stem}.ram").write_bytes(template)
-        (args.out / f"{stem}.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
-    print(f"FW 0210: {len(template)} bytes, {len(fixups)} relocations, SHA-256 {manifest['sha256']}")
+        (args.out / "og-fixed.ram").write_bytes(template)
+        (args.out / "og-fixed.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    print(f"FW 0210: {len(template)} bytes, SHA-256 {manifest['sha256']}")

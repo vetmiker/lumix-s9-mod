@@ -18,40 +18,31 @@ if not __debug__:
     raise SystemExit("Run these checks without Python optimization")
 
 raises = TestCase().assertRaises
-BASE = 0x1166712D0
-template, fixups = s.og_heap_module()
-_, stock = s.og_heap_layout(s.OG_LINK)
-for base in (s.OG_HEAP_MIN, BASE, s.OG_LINK, s.OG_HEAP_END - s.OG_HEAP_BYTES):
-    assert s.og_heap_relocate(template, fixups, base) == s.og_heap_layout(base)[0]
-for base in (s.OG_HEAP_MIN - 16, BASE + 1, s.OG_HEAP_END - s.OG_HEAP_BYTES + 16):
-    with raises(ValueError):
-        s.og_heap_relocate(template, fixups, base)
-for bad in [[(-4, 1)], [(len(template), 0)], [(1, 0)], [fixups[0]] * 2]:
-    with raises(ValueError):
-        s.og_heap_relocate(template, bad, BASE)
+template, records = s.fixed_layout()
+assert (
+    hashlib.sha256(template).hexdigest() == "a84febc0b2512a43db41390dee0e8458cc1f1a024f72157c8975538edb614204"
+)
+plan = b"".join(struct.pack("<QI", va, len(old)) + old + new for va, old, new, _ in records)
+assert hashlib.sha256(plan).hexdigest() == "a29bbe92f56b8e4cbd23d453e2dbead1abe9da711e202a159e1bf1afde590d44"
 quality = template[s.OG_LIST : s.OG_LIST + 138 * 12]
 # Digest of the filtered and reordered FW 0210 list, including its terminator.
 assert (
-    hashlib.sha256(quality).hexdigest()
-    == "688b40e25dcbea0bf3421bc5431ed69b18df610d1607a94f58c4ad1dc9dcc7dc"
+    hashlib.sha256(quality).hexdigest() == "688b40e25dcbea0bf3421bc5431ed69b18df610d1607a94f58c4ad1dc9dcc7dc"
 )
 rows = list(struct.iter_unpack("<III", quality))
 assert [q for q, f, t in rows if (f, t) == (9, 0)][:4] == [0x1DB, 0x1D4, 0x1D8, 0x1E6]
 assert not {0x1D7, 0x1DD, 0x1E2, 0x1E0, 0x1E5}.intersection(q for q, _, _ in rows)
-print("PASS: relocation bounds and three menu entries in descending order")
+print("PASS: verified image and firmware records and three menu entries in descending order")
 
 
 class Rehearsal:
-    """In-memory adapter with a simulated exclusive lock and fault injection."""
+    """In-memory adapter with fault injection."""
 
     def __init__(self):
-        self.mem = {v: old for v, old, _, _ in stock}
-        self.mem[BASE] = s.og_heap_relocate(template, fixups, BASE)
+        self.mem = {}
         self.events = []
         self.fail_at = None
         self.ready = True
-        self.owner = True
-        self.bridge = True
         self.model = ("DC-S9", "0210")
 
     def read(self, va, n):
@@ -60,7 +51,7 @@ class Rehearsal:
         return data
 
     def write(self, va, data):
-        assert va != BASE and self.ready and self.owner
+        assert self.ready
         self.events.append(va)
         self.mem[va] = data
         if len(self.events) == self.fail_at:
@@ -74,117 +65,6 @@ class Rehearsal:
 
     def quiescent(self):
         return self.ready
-
-    def owns_executable(self, base, size):
-        if base == s.OG_BRIDGE:
-            return self.bridge and size == 48
-        return self.owner and base == BASE and size == s.OG_HEAP_BYTES
-
-
-target = Rehearsal()
-tx = s.OpenGateHeap.prepare(target, BASE)
-initial = target.mem.copy()
-assert tx.apply(target) == "active"
-published = target.mem.copy()
-sites = target.events.copy()
-assert sites[-12:] == [v for v, _, _, label in stock if label in ("alli_add", "prores_add")]
-assert len(sites) == 38 and tx.apply(target) == "active" and target.events == sites
-assert tx.apply(target, restore=True) == "stock"
-assert target.mem == initial and target.events == sites + sites[::-1]
-assert tx.apply(target, restore=True) == "stock" and target.events == sites + sites[::-1]
-for attr, value in [
-    ("model", ("DC-S9", "0200")),
-    ("model", ("DC-S5", "0210")),
-    ("owner", False),
-    ("bridge", False),
-    ("mem", {**initial, s.OG_BRIDGE: bytes(48)}),
-    ("ready", False),
-    ("mem", {**initial, BASE: bytes(len(template))}),
-    ("mem", {**initial, sites[0]: published[sites[0]]}),
-]:
-    target = Rehearsal()
-    setattr(target, attr, value)
-    with raises(RuntimeError):
-        tx.apply(target)
-    assert not target.events
-for restore in (False, True):
-    before = published if restore else initial
-    for n in range(1, len(sites) + 1):
-        target = Rehearsal()
-        target.mem = before.copy()
-        target.fail_at = n
-        with raises(OSError):
-            tx.apply(target, restore=restore)
-        assert target.mem == before
-print("PASS: publication, restore, idempotence, eight preflight refusals and 76 rollback cases")
-
-
-def test_bridge_snapshot():
-    for original in (bytes(48), bytes(range(48)), b"\xff" * 20 + b"\xfb" + b"\xff" * 27):
-        target = Rehearsal()
-        target.mem[s.OG_BRIDGE] = original
-        session = s.OpenGateHeap.prepare(target, BASE)
-        image, edits = s.og_heap_module(original)
-        target.mem[BASE] = s.og_heap_relocate(image, edits, BASE)
-        assert target.mem[BASE] == session.image
-        before = target.mem.copy()
-        assert session.apply(target) == "active"
-        assert session.apply(target, restore=True) == "stock"
-        assert target.mem == before
-        target.events.clear()
-        target.fail_at = sites.index(s.OG_BRIDGE) + 1
-        with raises(OSError):
-            session.apply(target)
-        assert target.mem == before
-    target = Rehearsal()
-    target.bridge = False
-    with raises(RuntimeError):
-        s.OpenGateHeap.prepare(target, BASE)
-    assert not target.events
-
-    class ChangingIsland(Rehearsal):
-        def read(self, va, n):
-            value = super().read(va, n)
-            if va == s.OG_BRIDGE:
-                self.mem[va] = bytes(n)
-            return value
-
-    with raises(RuntimeError):
-        s.OpenGateHeap.prepare(ChangingIsland(), BASE)
-    print("PASS: session snapshots, exact restore, rollback and unstable island refusal")
-
-
-test_bridge_snapshot()
-
-
-class Conflict(Rehearsal):
-    def write(self, va, data):
-        super().write(va, data)
-        if len(self.events) == 1:
-            # Another writer changes the next site between preflight and its immediate check.
-            self.mem[sites[1]] = published[sites[1]]
-
-
-target = Conflict()
-with raises(RuntimeError):
-    tx.apply(target)
-assert target.events == [sites[0], sites[0]]
-assert target.mem == {**initial, sites[1]: published[sites[1]]}
-
-
-class LostReservation(Rehearsal):
-    def write(self, va, data):
-        super().write(va, data)
-        if len(self.events) == 4:
-            self.bridge = False
-
-
-target = LostReservation()
-target.fail_at = 3
-with raises(RuntimeError):
-    tx.apply(target)
-assert target.events == sites[:3] + [sites[2]]
-print("PASS: no rollback of foreign edits and no further writes after losing ownership")
 
 
 def test_hooks(memory):
@@ -226,7 +106,11 @@ def test_hooks(memory):
         w, h, _, kbps = profile[8:]
         assert run(aspect, end, qid, 0) == 0x200
         put(0x11652892A, struct.pack("<H", qid))
-        for site in ([0x11CA8E04C], [0x11CA8E04C, 0x11C784368], [0x11CA8E04C, 0x11C7842C8])[idx - 1]:
+        for site in (
+            [0x11CA8E04C],
+            [0x11CA8E04C, 0x11C784368],
+            [0x11CA8E04C, 0x11C7842C8],
+        )[idx - 1]:
             put(out, bytes(4))
             assert run(site, site + 12, 0, out) == h
             assert u.mem_read(out, 4) == struct.pack("<I", w)
@@ -239,13 +123,9 @@ def test_hooks(memory):
     print("PASS: ARM64 aspect, geometry, classifier and fallback branches")
 
 
-test_hooks(published)
-
-
 def test_fixed():
-    image, records = s.fixed_layout()
+    image = template
     assert len(records) == 38 and len(image) == 6864
-    assert image[s.OG_LIST - s.OG_REC :] == template[s.OG_LIST : s.OG_PLAN]
     with raises(ValueError):
         s.FixedGate(image)
     before = b"\xfb" + b"\xff" * (len(image) - 1)
@@ -253,6 +133,20 @@ def test_fixed():
     camera = Rehearsal()
     camera.mem = {addr: old for addr, old, _, _ in fixed.plan}
     initial_state = camera.mem.copy()
+    for model in [("DC-S9", "0200"), ("DC-S5", "0210")]:
+        camera.model = model
+        with raises(RuntimeError):
+            fixed.apply(camera)
+    camera.model = ("DC-S9", "0210")
+    camera.ready = False
+    with raises(RuntimeError):
+        fixed.apply(camera)
+    camera.ready = True
+    camera.mem[s.FIXED_BASE] = bytes(len(image))
+    with raises(RuntimeError):
+        fixed.apply(camera)
+    assert not camera.events
+    camera.mem = initial_state.copy()
     assert fixed.apply(camera) == "active"
     active_state = camera.mem.copy()
     test_hooks(active_state)
@@ -262,6 +156,20 @@ def test_fixed():
     assert fixed.apply(camera) == "active" and camera.events == writes
     assert fixed.apply(camera, restore=True) == "stock"
     assert camera.mem == initial_state and camera.events == writes + writes[::-1]
+
+    class Conflict(Rehearsal):
+        def write(self, va, data):
+            super().write(va, data)
+            if len(self.events) == 1:
+                self.mem[writes[1]] = active_state[writes[1]]
+
+    other = Conflict()
+    other.mem = initial_state.copy()
+    with raises(RuntimeError):
+        fixed.apply(other)
+    assert other.events == [s.FIXED_BASE, s.FIXED_BASE]
+    assert other.mem == {**initial_state, writes[1]: active_state[writes[1]]}
+
     for restore, start in [(False, initial_state), (True, active_state)]:
         for n in range(1, len(writes) + 1):
             camera.events.clear()
