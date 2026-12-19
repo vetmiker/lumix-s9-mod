@@ -1,0 +1,34 @@
+{
+  "model": "DC-S9",
+  "firmware": "0210",
+  "source": "Author camera, instrumented RAM prototype before final menu edits",
+  "codec": "apcn",
+  "pixel_format": "yuv422p10le",
+  "fps": "24000/1001",
+  "clips": [
+    {
+      "width": 5952,
+      "height": 3968,
+      "decoded_frames": 276,
+      "duration_s": 11.5115,
+      "file_bit_rate_bps": 1387656300,
+      "sha256": "419b56b123f5d0281c7fc2ff854a02b163d981d7c902a91351a914391ff8aea0"
+    },
+    {
+      "width": 4096,
+      "height": 2736,
+      "decoded_frames": 1248,
+      "duration_s": 52.052,
+      "file_bit_rate_bps": 658419952,
+      "sha256": "df909cca565fd7f920b408750c90a1ae8b93e0ac17da5f2ba21b7b2d5a7f8028"
+    },
+    {
+      "width": 3840,
+      "height": 2560,
+      "decoded_frames": 192,
+      "duration_s": 8.008,
+      "file_bit_rate_bps": 580492707,
+      "sha256": "3ae2c9ebb926e9f2130f71db2d56af050ee17b78886495cc03dff416fcb94e50"
+    }
+  ]
+}
