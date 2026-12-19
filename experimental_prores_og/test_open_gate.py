@@ -12,6 +12,11 @@ from unicorn.arm64_const import (
     UC_ARM64_REG_SP,
     UC_ARM64_REG_X0,
     UC_ARM64_REG_X1,
+    UC_ARM64_REG_X20,
+    UC_ARM64_REG_X22,
+    UC_ARM64_REG_X24,
+    UC_ARM64_REG_X25,
+    UC_ARM64_REG_X27,
 )
 
 if not __debug__:
@@ -20,10 +25,10 @@ if not __debug__:
 raises = TestCase().assertRaises
 template, records = s.fixed_layout()
 assert (
-    hashlib.sha256(template).hexdigest() == "a84febc0b2512a43db41390dee0e8458cc1f1a024f72157c8975538edb614204"
+    hashlib.sha256(template).hexdigest() == "f8691dcbc797ec2380270575f0571af4a08d7ab5e20f182147b8183eb174b75a"
 )
 plan = b"".join(struct.pack("<QI", va, len(old)) + old + new for va, old, new, _ in records)
-assert hashlib.sha256(plan).hexdigest() == "a29bbe92f56b8e4cbd23d453e2dbead1abe9da711e202a159e1bf1afde590d44"
+assert hashlib.sha256(plan).hexdigest() == "fa667cc94aaab123fea4d8c5bfec7e5cc53a4ef1394c94e13b9178510998255c"
 quality = template[s.OG_LIST : s.OG_LIST + 138 * 12]
 # Digest of the filtered and reordered FW 0210 list, including its terminator.
 assert (
@@ -99,6 +104,25 @@ def test_hooks(memory):
         assert u.reg_read(UC_ARM64_REG_PC) == stop
         return u.reg_read(UC_ARM64_REG_X0)
 
+    # Model the firmware compact visibility predicate, then stop at the
+    # native descriptor finalizer and split renderer.
+    put(0x11E8A38C0, struct.pack("<II", 0x52800020, 0xD65F03C0))  # true, ret
+    for layout in (0, 64):
+        for qid, size in [(0x1DB, 0x3D39), (0x1D4, 0x3D3C), (0x1D8, 0x46B2)]:
+            u.reg_write(UC_ARM64_REG_X22, qid)
+            run(0x11E8ACB1C, 0x11E8ACCB0, layout, 0)
+            assert u.reg_read(UC_ARM64_REG_X27) == size
+            assert u.reg_read(UC_ARM64_REG_X20) == 0x4358
+            assert u.reg_read(UC_ARM64_REG_X24) == 8
+        u.reg_write(UC_ARM64_REG_X22, 0x1F1)
+        run(0x11E8ACB1C, 0x11E8ACB20 if layout else 0x11E8ACB58, layout, 0)
+    for badge, fmt, dest in [(0, 0x4357, 0x11E8ACEDC), (0, 0, 0x11E8ACE30),
+                             (0x2833, 0, 0x11E8ACE88)]:
+        u.reg_write(UC_ARM64_REG_X20, badge)
+        u.reg_write(UC_ARM64_REG_X25, fmt)
+        run(0x11E8ACE84, dest, 0, 0)
+    print("PASS: live-view fields, stock layout selection and blank fallback")
+
     aspect = 0x11C99C890
     run(aspect, aspect + 4, 0x1E6, 0)
     for profile in s.OG_PROFILES:
@@ -125,7 +149,7 @@ def test_hooks(memory):
 
 def test_fixed():
     image = template
-    assert len(records) == 38 and len(image) == 6864
+    assert len(records) == 40 and len(image) == 6864
     with raises(ValueError):
         s.FixedGate(image)
     before = b"\xfb" + b"\xff" * (len(image) - 1)
@@ -151,7 +175,7 @@ def test_fixed():
     active_state = camera.mem.copy()
     test_hooks(active_state)
     writes = camera.events.copy()
-    assert len(writes) == 38 and writes[0] == s.FIXED_BASE
+    assert len(writes) == 40 and writes[0] == s.FIXED_BASE
     assert writes[-12:] == [v for v, _, _, name in records if name in ("alli_add", "prores_add")]
     assert fixed.apply(camera) == "active" and camera.events == writes
     assert fixed.apply(camera, restore=True) == "stock"
@@ -178,7 +202,7 @@ def test_fixed():
                 fixed.apply(camera, restore=restore)
             assert camera.mem == start
         camera.mem = active_state.copy()
-    print("PASS: fixed image, direct branches, pointer order, restore and 76 rollback cases")
+    print("PASS: fixed image, direct branches, pointer order, restore and 80 rollback cases")
 
 
 test_fixed()

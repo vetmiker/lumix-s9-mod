@@ -12,7 +12,9 @@ Adds three **Rec Quality** entries at 59.94 Hz. Each records 10-bit ProRes 422 a
 
 C4K and UHD describe width. C4K is slightly taller than 3:2. Rates include audio and container overhead. The 6K sample averaged 173.6 MB/s.
 
-## Verified on one DC-S9
+Live view uses the camera’s separate format, resolution, profile and frame-rate fields for these modes in both display layouts. Firmware replay verified the drawing calls. LCD spacing still needs a camera check.
+
+## Camera results before the live-view update
 
 - All 504 frames decoded with continuous video timestamps and 48 kHz stereo PCM audio. See [clip measurements and hashes](capture-summary.json).
 - Across nine comparisons with a stock 6K HEVC reference, horizontal and vertical scale differed by less than 0.07% after normalizing frame size. This measures framing only.
@@ -42,7 +44,7 @@ python -B experimental_prores_og/verify_clips.py 6K.MOV C4K.MOV UHD.MOV
 The adapter supplies `identity()` returning `("DC-S9", "0210")`, `quiescent()`, `read(address, size)`, `write(address, data)` and `sync(address, size)` for cache synchronization.
 
 1. Select stock MOV, stop recording and close menus. Verify identity and idle state. Read all 6,864 scratch bytes twice. Require identical reads and save the original bytes as `before`.
-2. Run `gate = FixedGate(before)` and `gate.apply(target)`. The image goes in first and the 12 menu pointers last. Verify the full image and 38 records before recording.
+2. Run `gate = FixedGate(before)` and `gate.apply(target)`. The image goes in first and the 12 menu pointers last. Verify the full image and 40 records before recording.
 3. Return to stock MOV while idle, close menus and run `gate.apply(target, restore=True)`. Verify the original records and scratch bytes.
 
 Stop on any mismatch or interrupted write. A power switch cycle can retain RAM changes. For a cold reset, wait for card activity to stop, power down, remove the battery for 5–10 seconds and verify stock state before reinstalling.
