@@ -81,8 +81,8 @@ class Rehearsal:
         return self.owner and base == BASE and size == s.OG_HEAP_BYTES
 
 
-tx = s.OpenGateHeap(BASE)
 target = Rehearsal()
+tx = s.OpenGateHeap.prepare(target, BASE)
 initial = target.mem.copy()
 assert tx.apply(target) == "active"
 published = target.mem.copy()
@@ -117,6 +117,44 @@ for restore in (False, True):
             tx.apply(target, restore=restore)
         assert target.mem == before
 print("PASS: publication, restore, idempotence, eight preflight refusals and 76 rollback cases")
+
+
+def test_bridge_snapshot():
+    for original in (bytes(48), bytes(range(48)), b"\xff" * 20 + b"\xfb" + b"\xff" * 27):
+        target = Rehearsal()
+        target.mem[s.OG_BRIDGE] = original
+        session = s.OpenGateHeap.prepare(target, BASE)
+        image, edits = s.og_heap_module(original)
+        target.mem[BASE] = s.og_heap_relocate(image, edits, BASE)
+        assert target.mem[BASE] == session.image
+        before = target.mem.copy()
+        assert session.apply(target) == "active"
+        assert session.apply(target, restore=True) == "stock"
+        assert target.mem == before
+        target.events.clear()
+        target.fail_at = sites.index(s.OG_BRIDGE) + 1
+        with raises(OSError):
+            session.apply(target)
+        assert target.mem == before
+    target = Rehearsal()
+    target.bridge = False
+    with raises(RuntimeError):
+        s.OpenGateHeap.prepare(target, BASE)
+    assert not target.events
+
+    class ChangingIsland(Rehearsal):
+        def read(self, va, n):
+            value = super().read(va, n)
+            if va == s.OG_BRIDGE:
+                self.mem[va] = bytes(n)
+            return value
+
+    with raises(RuntimeError):
+        s.OpenGateHeap.prepare(ChangingIsland(), BASE)
+    print("PASS: session snapshots, exact restore, rollback and unstable island refusal")
+
+
+test_bridge_snapshot()
 
 
 class Conflict(Rehearsal):

@@ -578,7 +578,11 @@ def check_allocation(heap):
         raise ValueError("heap outside rehearsal window or misaligned")
 
 
-def og_heap_layout(heap):
+# Deterministic offline fixture only. A live host supplies its reserved bytes.
+BRIDGE_FIXTURE = b"\xff" * 48
+
+
+def og_heap_layout(heap, bridge_before=BRIDGE_FIXTURE):
     """Link from the original 0210 tables, without diagnostic hooks."""
     check_allocation(heap)
     record, entries = recording(heap + OG_REC)
@@ -641,9 +645,11 @@ def og_heap_layout(heap):
     used = set()
     destinations = (heap + OG_REC + 0x3E0, heap + OG_UI, heap + OG_UI + 0x100, *OG_RETURNS)
     bridge = b"".join(words(branch(OG_BRIDGE + 4 * i, v)) for i, v in enumerate(destinations))
-    plan = (
-        checks + setup + gates + [(OG_BRIDGE, b"\xff" * len(bridge), bridge, "bridge")] + hooks + pointers
-    )
+    if not isinstance(bridge_before, bytes) or len(bridge_before) != len(bridge):
+        raise ValueError("expected a 48-byte branch island snapshot")
+    if bridge_before == bridge:
+        raise ValueError("branch island already installed, retain the original snapshot")
+    plan = checks + setup + gates + [(OG_BRIDGE, bridge_before, bridge, "bridge")] + hooks + pointers
     for va, old, new, label in plan:
         if va % 4 or len(old) % 4 or len(old) != len(new) or not old:
             raise ValueError("invalid patch extent")
@@ -704,10 +710,10 @@ def og_heap_relocate(template, fixups, base):
     return bytes(image)
 
 
-def og_heap_module():
+def og_heap_module(bridge_before=BRIDGE_FIXTURE):
     """Build a RAM image and relocation records for an allocator supplied by the host."""
-    template, _ = og_heap_layout(OG_LINK)
-    shifted, _ = og_heap_layout(OG_LINK + 16)
+    template, _ = og_heap_layout(OG_LINK, bridge_before)
+    shifted, _ = og_heap_layout(OG_LINK + 16, bridge_before)
     fixups = []
     for off in range(0, len(template), 4):
         x, y = (struct.unpack_from("<I", b, off)[0] for b in (template, shifted))
@@ -719,7 +725,7 @@ def og_heap_module():
         fixups.append((off, kind))
     # Check both ends of the allowed interval, including opcode sign changes.
     for base in (OG_HEAP_MIN, OG_HEAP_END - OG_HEAP_BYTES):
-        if og_heap_relocate(template, fixups, base) != og_heap_layout(base)[0]:
+        if og_heap_relocate(template, fixups, base) != og_heap_layout(base, bridge_before)[0]:
             raise RuntimeError("relocation differs from direct link")
     return template, fixups
 
@@ -731,22 +737,33 @@ class OpenGateHeap:
     both recording and menu consumers. Never free an image from this class.
     """
 
-    def __init__(self, base):
+    def __init__(self, base, *, bridge_before):
         self.base = base
-        self.image, self.plan = og_heap_layout(base)
+        self.image, self.plan = og_heap_layout(base, bridge_before)
 
-    def _check_access(self, target):
+    @classmethod
+    def prepare(cls, target, base):
+        """Capture the reserved island before staging. Retain this transaction through restore."""
+        check_allocation(base)
+        cls._check_access(target, base)
+        before = bytes(target.read(OG_BRIDGE, 48))
+        if before != target.read(OG_BRIDGE, 48):
+            raise RuntimeError("branch island changed during capture")
+        return cls(base, bridge_before=before)
+
+    @staticmethod
+    def _check_access(target, base):
         if target.identity() != ("DC-S9", "0210"):
             raise RuntimeError("wrong model or firmware")
         if not target.quiescent():
             raise RuntimeError("recording or UI active")
-        if not target.owns_executable(self.base, OG_HEAP_BYTES):
+        if not target.owns_executable(base, OG_HEAP_BYTES):
             raise RuntimeError("unverified executable allocation")
         if not target.owns_executable(OG_BRIDGE, 4 * (3 + len(OG_RETURNS))):
             raise RuntimeError("unreserved branch island")
 
     def _guard(self, target):
-        self._check_access(target)
+        self._check_access(target, self.base)
         if target.read(self.base, len(self.image)) != self.image:
             raise RuntimeError("staged image changed")
 
@@ -762,7 +779,7 @@ class OpenGateHeap:
     def _replace(self, target, va, old, new, attempted=None):
         if target.read(va, len(old)) != old:
             raise RuntimeError(f"changed preimage at {va:#x}")
-        self._check_access(target)
+        self._check_access(target, self.base)
         # Only claim a site after checking its preimage. A write may land even if its ACK is lost.
         if attempted is not None:
             attempted.append((va, old, new))

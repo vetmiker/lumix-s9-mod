@@ -27,8 +27,8 @@ The builder checks the repository's two menu specifications and links a 9,136-by
 
 - The builder starts from stock 0210. It reuses the ProRes format table and the original quality list in `alli_add`. It excludes the extra All-Intra rows, four unlabeled APS-C donors and one unused full-frame donor. Existing named rows keep their order. Do not stack this with a menu unlock.
 - A host must exclusively control menu and recording consumers, own a 16-byte-aligned 9 KiB executable allocation, stage the image for its actual address and synchronize caches. The observed address window alone proves no ownership. No host adapter, boot changes or activator entry ship here.
-- A 48-byte branch island at `0x11E5AC000` bridges the ARM64 branch range. The host must confirm both reservations through `owns_executable(address, size)` before each write, including rollback. The expected 48 FF bytes alone cannot establish ownership.
-- `OpenGateHeap.apply` checks identity, idle state, ownership, the staged image and 39 firmware records. It changes 38 records, publishing 12 menu pointers last. Restore detaches those pointers first. Keep the allocation live until restore and consumer shutdown are verified. On a partial write, lost reservation or connection failure, stop and retain the allocation. Rollback can be incomplete.
+- A 48-byte branch island at `0x11E5AC000` bridges the ARM64 branch range. The host must confirm both reservations through `owns_executable(address, size)` before each write, including rollback. Call `OpenGateHeap.prepare(target, base)` under the lock before staging. It reads the reserved bytes twice. Stage the returned object’s `image` and retain the object through restore. The session image includes those original bytes, so its hash may differ from the offline fixture.
+- `OpenGateHeap.apply` checks identity, idle state, ownership, the staged image and 38 firmware records plus the reserved branch island. It changes 38 records, publishing 12 menu pointers last. Restore detaches those pointers first. Keep the allocation live until restore and consumer shutdown are verified. On a partial write, lost reservation or connection failure, stop and retain the allocation. Rollback can be incomplete.
 - The size and rate gates and the 254 to 128 MiB recording ring change affect shared firmware paths. Isolate the ring change and test stock recording before enabling this in an activator.
 
 ## Camera test sequence
@@ -36,7 +36,7 @@ The builder checks the repository's two menu specifications and links a 9,136-by
 The dynamic build has only been tested offline. A verified host is required before step 2.
 
 1. Start from a battery reset. Confirm stock 0210, idle recording and 59.94 Hz. With stabilization off, record a stock 6K 3:2 reference of a fixed, well-lit scene with edge markers and motion. Keep framing and exposure fixed.
-2. Verify both reservations, cache handling and all 39 records. After applying, read back the entire image and plan. Stop on any mismatch.
+2. Verify both reservations, cache handling and all 38 firmware records and the captured island. After applying, read back the entire image and plan. Stop on any mismatch.
 3. Check badge order, detail dimensions and 23.98p. Record with audio for 10 seconds each at UHD, C4K and 6K. Play back each clip. Return through C4K to UHD and repeat. Stop on errors, hangs, blank rows or damaged images.
 4. Check the files below before longer takes. Record card model, free space, take lengths, warnings and failures. Try 60 seconds per size before any endurance run.
 5. Restore while idle, verify all original records and shut down consumers before releasing memory. Retest stock MOV and APS-C recording and check a fresh battery boot.
