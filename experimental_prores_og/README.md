@@ -1,16 +1,20 @@
 # Experimental full-frame ProRes open gate · DC-S9 FW 0210
 
-实验性全画幅开门模式，仅适用于 DC-S9 固件 0210。三个规格均为 23.98p ProRes 422。早期 RAM 原型已录制短片，默认版本使用固定 RAM 地址。动态分配版本仅供离线测试，未接入网页激活器。
+实验性全画幅开门模式，仅适用于 DC-S9 固件 0210。三个规格均为 23.98p ProRes 422。默认固定 RAM 版本的三个规格均已实拍并完整解码短片。动态分配版本仅供离线测试，未接入网页激活器。
 
 This offline builder adds three Rec Quality entries for the 59.94 Hz system setting. All request full-frame open gate, 10-bit ProRes 422 at 24000/1001 fps. The two smaller sizes use the same sensor aspect selection as 6K. C4K and UHD refer to **width**. The 4096 output is slightly taller than exact 3:2.
 
 | Badge | Recorded pixels | Nominal Mbps | Whole-file Mbps | Seconds | Decoded frames |
 |---|---:|---:|---:|---:|---:|
-| 6K | 5952 × 3968 | 1015 | 1387.7 | 11.51 | 276 |
-| C4K | 4096 × 2736 | 482 | 658.4 | 52.05 | 1248 |
-| UHD | 3840 × 2560 | 423 | 580.5 | 8.01 | 192 |
+| 6K | 5952 × 3968 | 1015 | 1388.7 | 7.01 | 168 |
+| C4K | 4096 × 2736 | 482 | 661.3 | 7.51 | 180 |
+| UHD | 3840 × 2560 | 423 | 581.0 | 6.51 | 156 |
 
-[Clip metadata and hashes](capture-summary.json) come from an earlier instrumented RAM prototype on one body. Whole-file rates include audio and container overhead. The 6K sample averaged about 173 MB/s, above the V90 minimum of 90 MB/s. Short clips cannot establish sustained recording or exact field of view.
+The fixed build recorded all three short clips on one DC-S9. All 504 frames decoded with continuous video timestamps and 48 kHz stereo PCM audio. Whole-file rates include audio and container overhead. The 6K file averaged 173.6 MB/s. Sustained recording remains unverified.
+
+We compared three frames per clip against a 5952 × 3968 HEVC reference of the same scene. After normalizing each full frame to the same size, measured horizontal and vertical scale differed by less than 0.07% across nine comparisons. This supports matching framing in this test. It does not establish identical sensor sampling. C4K uses square pixels and has a 256:171 display aspect ratio.
+
+[Earlier prototype metadata](capture-summary.json) describes a separate instrumented build.
 
 ## Reproduce offline
 
@@ -23,7 +27,7 @@ python -B experimental_prores_og/test_open_gate.py
 
 The default build uses **6,864 bytes of fixed RAM** at `0x11E5AC000`. Direct branches reach the menu and recording code without a heap allocation. Optional `--out DIR` writes the image and a JSON manifest for inspection. The commands above run offline. This directory includes no camera transport, boot installer or web activator entry.
 
-On one DC-S9 running 0210, a local service adapter installed the fixed build and independently verified all 6,864 bytes and 38 firmware records. The fixed image SHA-256 is `a84febc0b2512a43db41390dee0e8458cc1f1a024f72157c8975538edb614204`. Recording with this exact build is pending. The table above reports the earlier prototype.
+On one DC-S9 running 0210, a local service adapter installed the fixed build and independently verified all 6,864 bytes and 38 firmware records. The fixed image SHA-256 is `a84febc0b2512a43db41390dee0e8458cc1f1a024f72157c8975538edb614204`.
 
 ## Integration
 
