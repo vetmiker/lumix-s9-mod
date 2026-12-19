@@ -1,55 +1,48 @@
-# Experimental full-frame ProRes open gate · DC-S9 FW 0210
+# Full-frame ProRes 422 open gate · DC-S9 FW 0210
 
-实验性全画幅开门模式，仅适用于 DC-S9 固件 0210。三个规格均为 23.98p ProRes 422。三个规格均已在一台相机上实拍并完整解码短片。仅提供固定 RAM 离线构建工具，未接入网页激活器。
+Adds three **Rec Quality** entries at 59.94 Hz. Each records 10-bit ProRes 422 at 23.98p (24000/1001 fps). The offline builder produces a RAM patch. Installation requires a separate host adapter. The web activator is unchanged.
 
-This offline builder adds three Rec Quality entries for the 59.94 Hz system setting. All request full-frame open gate, 10-bit ProRes 422 at 24000/1001 fps. The two smaller sizes use the same sensor aspect selection as 6K. C4K and UHD refer to **width**. The 4096 output is slightly taller than exact 3:2.
+仅适用于 DC-S9 固件 0210。在 59.94 Hz 下新增三档全画幅 ProRes 422 开门录制规格，均为 10 位 23.98p。仅提供离线构建工具，安装需另配主机端适配器。
 
-| Badge | Recorded pixels | Nominal Mbps | Whole-file Mbps | Seconds | Decoded frames |
-|---|---:|---:|---:|---:|---:|
-| 6K | 5952 × 3968 | 1015 | 1388.7 | 7.01 | 168 |
-| C4K | 4096 × 2736 | 482 | 661.3 | 7.51 | 180 |
-| UHD | 3840 × 2560 | 423 | 581.0 | 6.51 | 156 |
+| Menu badge | Recorded pixels | Sample duration | Average file rate |
+|---|---:|---:|---:|
+| 6K | 5952 × 3968 | 7.01 s | 1388.7 Mbps |
+| C4K | 4096 × 2736 | 7.51 s | 661.3 Mbps |
+| UHD | 3840 × 2560 | 6.51 s | 581.0 Mbps |
 
-The fixed build recorded all three short clips on one DC-S9. All 504 frames decoded with continuous video timestamps and 48 kHz stereo PCM audio. Whole-file rates include audio and container overhead. The 6K file averaged 173.6 MB/s. Sustained recording remains unverified.
+C4K and UHD describe width. C4K is slightly taller than 3:2. Rates include audio and container overhead. The 6K sample averaged 173.6 MB/s.
 
-We compared three frames per clip against a 5952 × 3968 HEVC reference of the same scene. After normalizing each full frame to the same size, measured horizontal and vertical scale differed by less than 0.07% across nine comparisons. This supports matching framing in this test. It does not establish identical sensor sampling. C4K uses square pixels and has a 256:171 display aspect ratio.
+## Verified on one DC-S9
 
-See [clip measurements and SHA-256 hashes](capture-summary.json). In-camera playback, hardware restore and stock recording after restore remain unverified.
+- All 504 frames decoded with continuous video timestamps and 48 kHz stereo PCM audio. See [clip measurements and hashes](capture-summary.json).
+- Across nine comparisons with a stock 6K HEVC reference, horizontal and vertical scale differed by less than 0.07% after normalizing frame size. This measures framing only.
+- Independent reads verified installation and exact restoration of all 6,864 scratch bytes and 38 firmware records.
 
-## Reproduce offline
+Sustained recording, in-camera playback and stock recording after restore remain unverified.
 
-Use Python 3.10+ with Clang, llvm-readobj and llvm-objcopy on PATH. The tests also need the Python package unicorn 2.x. Run from the repository root.
+## Build and test offline
+
+Run from the repository root with Python 3.10+, Clang, `llvm-readobj` and `llvm-objcopy`. Tests require Unicorn 2.x.
 
 ```sh
 python -B experimental_prores_og/open_gate.py
 python -B experimental_prores_og/test_open_gate.py
 ```
 
-The build uses **6,864 bytes of fixed RAM** at `0x11E5AC000`. Direct branches reach the menu and recording code without a heap allocation. Optional `--out DIR` writes the image and a JSON manifest for inspection. The commands above run offline. This directory includes no camera transport, boot installer or web activator entry.
-
-On one DC-S9 running 0210, a local service adapter installed the fixed build and independently verified all 6,864 bytes and 38 firmware records. The fixed image SHA-256 is `a84febc0b2512a43db41390dee0e8458cc1f1a024f72157c8975538edb614204`.
-
-## Integration
-
-- Start from stock 0210. The builder reuses the format table and stock quality list from the two pinned menu specifications. It excludes extra All-Intra rows, four unlabeled APS-C donors and one unused full-frame donor. Existing named rows keep their order.
-- Never stack this with other unlocks, diagnostic hooks or other scratch users. The fixed window occupies shared scratch space. The size and rate gates and the 254 to 128 MiB recording ring change affect shared paths.
-- Under exclusive access, verify identity and idle state. Read the entire scratch range twice and retain its exact contents. Pass the snapshot to `FixedGate(before)`. Its `apply(target)` verifies 38 firmware records, stages the image first and publishes 12 menu pointers last. The host must implement `identity()` returning `("DC-S9", "0210")`, `quiescent()`, `read(address, size)`, `write(address, data)` and `sync(address, size)` for cache synchronization.
-- Use `apply(target, restore=True)` with the same snapshot to detach pointers first and restore scratch last. Stop on an unknown or partial write. After a connection failure, verify state before attempting recovery. A power switch cycle may leave RAM changes in place. After card activity stops, power down and remove the battery for 5–10 seconds for a cold reset. Verify stock state before reinstalling.
-
-## Suggested camera checks
-
-1. Confirm 59.94 Hz and idle recording. If measuring framing, take a matching stock 6K reference with stabilization off.
-2. After installation, verify all 38 firmware records and the full image. Stop on any mismatch.
-3. Check 6K, C4K and UHD badges in descending order, detail dimensions and 23.98p. Record short clips with audio at UHD, C4K and 6K. Check playback and switch back through C4K to UHD. Stop on errors, hangs, blank rows or damaged images.
-4. Verify the files as described below. Record the card model, take lengths, warnings and failures.
-5. Select stock MOV and close the menu. Restore while idle and verify the original bytes. Retest stock MOV and APS-C recording and check a fresh battery boot.
-
-## Verify recordings
-
-With FFmpeg 6+ and FFprobe on PATH, supply at least one MOV per size in any order. Include audio when recording. Use copies from the same test session.
+Add `--out DIR` to the builder to save the RAM image and JSON manifest. To verify recordings with FFmpeg 6+ and FFprobe, supply one MOV with audio per size.
 
 ```sh
 python -B experimental_prores_og/verify_clips.py 6K.MOV C4K.MOV UHD.MOV
 ```
 
-The command checks the codec, pixel format, exact frame cadence, audio duration and complete audio/video decode. It prints frame counts, whole-file bitrates and SHA-256 hashes in input order. Missing sizes and decode errors fail the run. Inspect the image separately for framing, repeated content, color and lower-frame corruption.
+## Host adapter
+
+**Start from stock FW 0210 with exclusive access.** The patch uses shared scratch RAM at `0x11E5AC000`, changes shared size and rate checks and reduces the recording ring from 254 to 128 MiB. Do not combine it with other unlocks.
+
+The adapter supplies `identity()` returning `("DC-S9", "0210")`, `quiescent()`, `read(address, size)`, `write(address, data)` and `sync(address, size)` for cache synchronization.
+
+1. Select stock MOV, stop recording and close menus. Verify identity and idle state. Read all 6,864 scratch bytes twice. Require identical reads and save the original bytes as `before`.
+2. Run `gate = FixedGate(before)` and `gate.apply(target)`. The image goes in first and the 12 menu pointers last. Verify the full image and 38 records before recording.
+3. Return to stock MOV while idle, close menus and run `gate.apply(target, restore=True)`. Verify the original records and scratch bytes.
+
+Stop on any mismatch or interrupted write. A power switch cycle can retain RAM changes. For a cold reset, wait for card activity to stop, power down, remove the battery for 5–10 seconds and verify stock state before reinstalling.
