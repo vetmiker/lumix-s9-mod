@@ -4,6 +4,7 @@ import hashlib
 import struct
 from unittest import TestCase
 
+import open_gate as s
 from unicorn import UC_ARCH_ARM64, UC_MODE_ARM, Uc
 from unicorn.arm64_const import (
     UC_ARM64_REG_LR,
@@ -12,8 +13,6 @@ from unicorn.arm64_const import (
     UC_ARM64_REG_X0,
     UC_ARM64_REG_X1,
 )
-
-import open_gate as s
 
 if not __debug__:
     raise SystemExit("Run these checks without Python optimization")

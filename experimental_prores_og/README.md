@@ -31,6 +31,22 @@ The builder checks the repository's two menu specifications and links a 9,136-by
 - `OpenGateHeap.apply` checks identity, idle state, ownership, the staged image and 39 firmware records. It changes 38 records, publishing 12 menu pointers last. Restore detaches those pointers first. Keep the allocation live until restore and consumer shutdown are verified. On a partial write, lost reservation or connection failure, stop and retain the allocation. Rollback can be incomplete.
 - The size and rate gates and the 254 to 128 MiB recording ring change affect shared firmware paths. Isolate the ring change and test stock recording before enabling this in an activator.
 
-## Remaining camera checks
+## Camera test sequence
 
-On a clean body, verify allocation and cache handling, all three badges and selections, switching both directions, recording and playback. Compare framing with stabilization off and a fixed scene. Decode each clip, test sustained writes with a documented card, then restore and check stock MOV and APS-C recording. The dynamic build has only been tested offline.
+The dynamic build has only been tested offline. A verified host is required before step 2.
+
+1. Start from a battery reset. Confirm stock 0210, idle recording and 59.94 Hz. With stabilization off, record a stock 6K 3:2 reference of a fixed, well-lit scene with edge markers and motion. Keep framing and exposure fixed.
+2. Verify both reservations, cache handling and all 39 records. After applying, read back the entire image and plan. Stop on any mismatch.
+3. Check badge order, detail dimensions and 23.98p. Record with audio for 10 seconds each at UHD, C4K and 6K. Play back each clip. Return through C4K to UHD and repeat. Stop on errors, hangs, blank rows or damaged images.
+4. Check the files below before longer takes. Record card model, free space, take lengths, warnings and failures. Try 60 seconds per size before any endurance run.
+5. Restore while idle, verify all original records and shut down consumers before releasing memory. Retest stock MOV and APS-C recording and check a fresh battery boot.
+
+## Verify recordings
+
+With FFmpeg 6+ and FFprobe on PATH, supply at least one MOV per size in any order. Include audio when recording. Use copies from the same test session.
+
+```sh
+python -B experimental_prores_og/verify_clips.py 6K.MOV C4K.MOV UHD.MOV
+```
+
+The command checks the codec, pixel format, exact frame cadence, audio duration and complete audio/video decode. It prints frame counts, whole-file bitrates and SHA-256 hashes in input order. Missing sizes and decode errors fail the run. Inspect the image separately for framing, repeated content, color and lower-frame corruption.
