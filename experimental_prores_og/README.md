@@ -1,6 +1,6 @@
 # Experimental full-frame ProRes open gate · DC-S9 FW 0210
 
-实验性全画幅开门模式，仅适用于 DC-S9 固件 0210。三个规格均为 23.98p ProRes 422。早期 RAM 原型已录制短片，当前动态分配版本仅完成离线测试，未接入网页激活器。
+实验性全画幅开门模式，仅适用于 DC-S9 固件 0210。三个规格均为 23.98p ProRes 422。早期 RAM 原型已录制短片，默认版本使用固定 RAM 地址。动态分配版本仅供离线测试，未接入网页激活器。
 
 This offline builder adds three Rec Quality entries for the 59.94 Hz system setting. All request full-frame open gate, 10-bit ProRes 422 at 24000/1001 fps. The two smaller sizes use the same sensor aspect selection as 6K. C4K and UHD refer to **width**. The 4096 output is slightly taller than exact 3:2.
 
@@ -21,25 +21,25 @@ python -B experimental_prores_og/open_gate.py
 python -B experimental_prores_og/test_open_gate.py
 ```
 
-The builder checks the repository's two menu specifications and links a 9,136-byte image with 64 relocations. Optional `--out DIR` writes a template and JSON relocation manifest for inspection. Neither command connects to a camera. The tests run ARM64 instructions in Unicorn and simulate publication, restore, refusal and lost acknowledgements.
+The default build uses **6,864 bytes of fixed RAM** at `0x11E5AC000`. Direct branches reach the menu and recording code without a heap allocation. Optional `--out DIR` writes the image and a JSON manifest for inspection. The commands above run offline. This directory includes no camera transport, boot installer or web activator entry.
 
-## Integration limits
+On one DC-S9 running 0210, a local service adapter installed the fixed build and independently verified all 6,864 bytes and 38 firmware records. The fixed image SHA-256 is `a84febc0b2512a43db41390dee0e8458cc1f1a024f72157c8975538edb614204`. Recording with this exact build is pending. The table above reports the earlier prototype.
 
-- The builder starts from stock 0210. It reuses the ProRes format table and the original quality list in `alli_add`. It excludes the extra All-Intra rows, four unlabeled APS-C donors and one unused full-frame donor. Existing named rows keep their order. Do not stack this with a menu unlock.
-- A host must exclusively control menu and recording consumers, own a 16-byte-aligned 9 KiB executable allocation, stage the image for its actual address and synchronize caches. The observed address window alone proves no ownership. No host adapter, boot changes or activator entry ship here.
-- A 48-byte branch island at `0x11E5AC000` bridges the ARM64 branch range. The host must confirm both reservations through `owns_executable(address, size)` before each write, including rollback. Call `OpenGateHeap.prepare(target, base)` under the lock before staging. It reads the reserved bytes twice. Stage the returned object’s `image` and retain the object through restore. The session image includes those original bytes, so its hash may differ from the offline fixture.
-- `OpenGateHeap.apply` checks identity, idle state, ownership, the staged image and 38 firmware records plus the reserved branch island. It changes 38 records, publishing 12 menu pointers last. Restore detaches those pointers first. Keep the allocation live until restore and consumer shutdown are verified. On a partial write, lost reservation or connection failure, stop and retain the allocation. Rollback can be incomplete.
-- The size and rate gates and the 254 to 128 MiB recording ring change affect shared firmware paths. Isolate the ring change and test stock recording before enabling this in an activator.
+## Integration
+
+- Start from stock 0210. The builder reuses the format table and stock quality list from the two pinned menu specifications. It excludes extra All-Intra rows, four unlabeled APS-C donors and one unused full-frame donor. Existing named rows keep their order.
+- Never stack this with other unlocks, diagnostic hooks or the dynamic build. The fixed window occupies shared scratch space. The size and rate gates and the 254 to 128 MiB recording ring change affect shared paths.
+- Under exclusive access, verify identity and idle state. Read the entire scratch range twice and retain its exact contents. Pass the snapshot to `FixedGate(before)`. Its `apply(target)` verifies 38 firmware records, stages the image first and publishes 12 menu pointers last. The host supplies identity, quiescence, memory access and cache synchronization.
+- Use `apply(target, restore=True)` with the same snapshot to detach pointers first and restore scratch last. Stop on an unknown or partial write. After a connection failure, verify state before attempting recovery. A power switch cycle may leave RAM changes in place.
+- `--dynamic` retains the separate 9,136-byte offline experiment. It requires a host that reserves executable memory across console resets and protects the branch island. It is not part of the fixed installation.
 
 ## Camera test sequence
 
-The dynamic build has only been tested offline. A verified host is required before step 2.
-
-1. Start from a battery reset. Confirm stock 0210, idle recording and 59.94 Hz. With stabilization off, record a stock 6K 3:2 reference of a fixed, well-lit scene with edge markers and motion. Keep framing and exposure fixed.
-2. Verify both reservations, cache handling and all 38 firmware records and the captured island. After applying, read back the entire image and plan. Stop on any mismatch.
-3. Check badge order, detail dimensions and 23.98p. Record with audio for 10 seconds each at UHD, C4K and 6K. Play back each clip. Return through C4K to UHD and repeat. Stop on errors, hangs, blank rows or damaged images.
-4. Check the files below before longer takes. Record card model, free space, take lengths, warnings and failures. Try 60 seconds per size before any endurance run.
-5. Restore while idle, verify all original records and shut down consumers before releasing memory. Retest stock MOV and APS-C recording and check a fresh battery boot.
+1. Confirm 59.94 Hz and idle recording. If measuring framing, take a matching stock 6K reference with stabilization off.
+2. After installation, verify all 38 firmware records and the full image. Stop on any mismatch.
+3. Check 6K, C4K and UHD badges in descending order, detail dimensions and 23.98p. Record with audio for 10 seconds each at UHD, C4K and 6K. Check playback and switch back through C4K to UHD. Stop on errors, hangs, blank rows or damaged images.
+4. Verify the files before longer takes. Record the card model, take lengths, warnings and failures. Try 60 seconds per size before endurance testing.
+5. Select stock MOV and close the menu. Restore while idle and verify the original bytes. Retest stock MOV and APS-C recording and check a fresh battery boot.
 
 ## Verify recordings
 

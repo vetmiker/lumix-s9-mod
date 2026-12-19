@@ -187,7 +187,7 @@ assert target.events == sites[:3] + [sites[2]]
 print("PASS: no rollback of foreign edits and no further writes after losing ownership")
 
 
-def test_hooks():
+def test_hooks(memory):
     """Execute the published instructions against synthetic state, stopping at firmware boundaries."""
     u = Uc(UC_ARCH_ARM64, UC_MODE_ARM)
     pages = set()
@@ -199,7 +199,7 @@ def test_hooks():
                 pages.add(page)
         u.mem_write(a, b)
 
-    for va, data in published.items():
+    for va, data in memory.items():
         put(va, data)
     out, stack, end = 0x100000, 0x201000, 0x300000
     put(stack - 4096, bytes(4096))
@@ -239,4 +239,38 @@ def test_hooks():
     print("PASS: ARM64 aspect, geometry, classifier and fallback branches")
 
 
-test_hooks()
+test_hooks(published)
+
+
+def test_fixed():
+    image, records = s.fixed_layout()
+    assert len(records) == 38 and len(image) == 6864
+    assert image[s.OG_LIST - s.OG_REC :] == template[s.OG_LIST : s.OG_PLAN]
+    with raises(ValueError):
+        s.FixedGate(image)
+    before = b"\xfb" + b"\xff" * (len(image) - 1)
+    fixed = s.FixedGate(before)
+    camera = Rehearsal()
+    camera.mem = {addr: old for addr, old, _, _ in fixed.plan}
+    initial_state = camera.mem.copy()
+    assert fixed.apply(camera) == "active"
+    active_state = camera.mem.copy()
+    test_hooks(active_state)
+    writes = camera.events.copy()
+    assert len(writes) == 38 and writes[0] == s.FIXED_BASE
+    assert writes[-12:] == [v for v, _, _, name in records if name in ("alli_add", "prores_add")]
+    assert fixed.apply(camera) == "active" and camera.events == writes
+    assert fixed.apply(camera, restore=True) == "stock"
+    assert camera.mem == initial_state and camera.events == writes + writes[::-1]
+    for restore, start in [(False, initial_state), (True, active_state)]:
+        for n in range(1, len(writes) + 1):
+            camera.events.clear()
+            camera.fail_at = n
+            with raises(OSError):
+                fixed.apply(camera, restore=restore)
+            assert camera.mem == start
+        camera.mem = active_state.copy()
+    print("PASS: fixed image, direct branches, pointer order, restore and 76 rollback cases")
+
+
+test_fixed()
